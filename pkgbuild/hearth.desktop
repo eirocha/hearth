@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Hearth
+Comment=Native LLM character and roleplay studio
+Comment[pt_BR]=Estúdio nativo de personagens e roleplay com LLM
+Comment[pt]=Estúdio nativo de personagens e roleplay com LLM
+Comment[es]=Estudio nativo de personajes y roleplay con LLM
+Exec=hearth %f
+Icon=hearth
+Terminal=false
+Categories=Utility;Chat;
+StartupWMClass=hearth
