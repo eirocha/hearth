@@ -28,10 +28,37 @@ public:
                    const QString &apiKey = {},
                    const QString &embeddingModel = {});
 
-    QStringList queryLocal(const QString &ownerId, const QString &queryText, int topK = 4) const;
+    int indexDocument(const QString &ownerId,
+                      const QString &filePath,
+                      const QString &provider = {},
+                      const QString &baseUrl = {},
+                      const QString &apiKey = {},
+                      const QString &embeddingModel = {});
+
+    QStringList queryLocal(const QString &ownerId,
+                           const QString &queryText,
+                           int topK = 4,
+                           const QString &excludeSource = {}) const;
+    void query(const QString &ownerId,
+               const QString &queryText,
+               int topK,
+               const QString &excludeSource,
+               const QString &provider,
+               const QString &baseUrl,
+               const QString &apiKey,
+               const QString &embeddingModel,
+               std::function<void(QStringList)> cb);
     int chunkCount(const QString &ownerId) const;
+    void removeChunk(const QString &ownerId, const QString &chunkId);
+    void removeBySource(const QString &ownerId, const QString &source);
+    int reindexOwner(const QString &ownerId,
+                     const QString &provider = {},
+                     const QString &baseUrl = {},
+                     const QString &apiKey = {},
+                     const QString &embeddingModel = {});
     void purgeOwner(const QString &ownerId) const;
 
+    static QStringList chunkText(const QString &text, int chunkSize = 600, int overlap = 100);
     static QVector<float> localHashEmbedding(const QString &text, int dims = 256);
     static float cosineSimilarity(const QVector<float> &a, const QVector<float> &b);
 

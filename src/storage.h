@@ -34,6 +34,7 @@ struct ChatMessage {
     QString name; // speaker name (important for group chats)
     QString timestamp;
     QStringList swipes;
+    QStringList reasoningSwipes;
     int swipeIndex = 0;
     QString imagePath; // optional generated/attached image
 
@@ -43,8 +44,20 @@ struct ChatMessage {
         return swipes.at(idx);
     }
 
+    QString activeReasoning() const {
+        if (reasoningSwipes.isEmpty()) return {};
+        const int idx = qBound(0, swipeIndex, reasoningSwipes.size() - 1);
+        return reasoningSwipes.at(idx);
+    }
+
     QJsonObject toJson() const;
     static ChatMessage fromJson(const QJsonObject &obj);
+};
+
+struct FoldedBlock {
+    int fromIndex = 0;
+    int toIndex = 0;
+    QString summary;
 };
 
 struct ChatSession {
@@ -53,7 +66,18 @@ struct ChatSession {
     bool isGroup = false;
     QString title;
     QString updatedAt;
+    QString summary;
+    QString parentChatId;
+    int forkMessageIndex = -1;
+    QList<FoldedBlock> foldedBlocks;
     QList<ChatMessage> messages;
+
+    int foldedUpTo() const {
+        int hi = 0;
+        for (const auto &b : foldedBlocks)
+            hi = qMax(hi, b.toIndex);
+        return hi;
+    }
 
     QJsonObject toJson() const;
     static ChatSession fromJson(const QJsonObject &obj);
@@ -63,6 +87,8 @@ struct GroupChat {
     QString id;
     QString name;
     QStringList memberIds;
+    QStringList mutedIds;
+    QJsonObject weights;
     QString activationMode = "round_robin"; // "round_robin", "natural", "manual"
     QString avatarPath;
 
@@ -82,6 +108,7 @@ public:
     QString presetsDir() const { return m_root + "/presets"; }
     QString vectorsDir() const { return m_root + "/vectors"; }
     QString mediaDir() const { return m_root + "/media"; }
+    QString trashDir() const { return m_root + "/trash"; }
 
     static bool writeAtomic(const QString &path, const QByteArray &data, bool restrictPermissions = false);
     static QJsonObject readJsonObject(const QString &path);
@@ -134,6 +161,13 @@ public:
 private:
     void ensureDirs() const;
     void seedDefaultsIfEmpty() const;
+
+    // Deletes move files (or directories) into trashDir() instead of removing
+    // them, so an accidental delete is recoverable. Entries are named after the
+    // original file plus a deletion timestamp; pruneTrash() discards entries
+    // older than kTrashRetentionDays.
+    bool moveToTrash(const QString &path) const;
+    void pruneTrash() const;
 
     QString m_root;
 };

@@ -36,6 +36,8 @@ Native Omarchy LLM character & roleplay studio built with C++17 and Qt Quick.
 ./bin/install
 ```
 
+Deleted characters, chats, groups and presets are not removed outright: they move to `~/.local/share/hearth/trash/` with a deletion timestamp in the name, and entries older than 30 days are pruned on the next delete. To restore one, copy the file back (e.g. `cp ~/.local/share/hearth/trash/hearth-guide.json.* ~/.local/share/hearth/characters/hearth-guide.json`).
+
 ## Headless CLI
 
 ```sh

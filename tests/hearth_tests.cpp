@@ -132,6 +132,126 @@ private slots:
         QCOMPARE(backend.chats().size(), 2);
     }
 
+    void ragChunksDocumentsAndExcludesSource() {
+        QTemporaryDir dir;
+        RagEngine rag(dir.path());
+        const QString docPath = dir.filePath("lore.txt");
+        write(docPath, QByteArray("Silverhaven is a quiet mountain village known for alchemy. ").repeated(20));
+
+        const int count = rag.indexDocument("hero", docPath);
+        QVERIFY(count >= 2);
+        const QStringList hits = rag.queryLocal("hero", "mountain village alchemy", 4, "chat-1");
+        QVERIFY(!hits.isEmpty());
+
+        rag.indexText("hero", "m1", "mountain village alchemy in active chat", "chat-1");
+        const QStringList filtered = rag.queryLocal("hero", "active chat", 4, "chat-1");
+        for (const auto &h : filtered)
+            QVERIFY(!h.contains("active chat"));
+
+        const int beforeCount = rag.chunkCount("hero");
+        rag.removeChunk("hero", "m1");
+        QCOMPARE(rag.chunkCount("hero"), beforeCount - 1);
+        rag.removeBySource("hero", "doc:lore.txt");
+        QCOMPARE(rag.chunkCount("hero"), 0);
+    }
+
+    void backendPersonasRegexSummaryAndSlash() {
+        QTemporaryDir dir;
+        Backend backend(dir.path());
+        backend.createCharacter("Tester", "Desc", "Pers", "Scen", "*Seraphina sorri calorosamente.* Olá!", "");
+        QCOMPARE(backend.detectedMood(), QString("😊"));
+
+        backend.savePersona(QVariantMap{{"id", "p1"}, {"name", "Kael"}, {"description", "A wandering bard."}});
+        QCOMPARE(backend.activePersonaId(), QString("p1"));
+        QCOMPARE(backend.config().value("userName").toString(), QString("Kael"));
+
+        backend.saveRegexRule(QVariantMap{{"id", "r1"}, {"pattern", "foo"}, {"replacement", "bar"}, {"placement", "output"}, {"enabled", true}});
+        QCOMPARE(backend.regexRules().size(), 1);
+
+        backend.setChatSummary("Kael met Seraphina at the tavern.");
+        QCOMPARE(backend.chatSummary(), QString("Kael met Seraphina at the tavern."));
+        QVERIFY(backend.estimatedContextTokens() > 0);
+
+        backend.sendMessage("/sys Rain begins to fall.");
+        QCOMPARE(backend.messages().size(), 2);
+        QCOMPARE(backend.messages().last().toMap().value("role").toString(), QString("system"));
+
+        backend.sendMessage("/help");
+        QCOMPARE(backend.messages().size(), 3);
+
+        backend.saveQuickReply(QVariantMap{{"id", "qr1"}, {"label", "Help"}, {"command", "/sys Note | /help"}});
+        QCOMPARE(backend.quickReplies().size(), 1);
+        backend.runQuickReply("/sys Note");
+        QCOMPARE(backend.messages().size(), 4);
+
+        backend.forkChatFrom(1);
+        bool foundFork = false;
+        for (const auto &v : backend.chats()) {
+            if (v.toMap().value("id").toString() == backend.activeChatId()) {
+                QCOMPARE(v.toMap().value("forkMessageIndex").toInt(), 1);
+                foundFork = true;
+            }
+        }
+        QVERIFY(foundFork);
+    }
+
+    void groupMuteSkipsMutedMembers() {
+        QTemporaryDir dir;
+        Backend backend(dir.path());
+        backend.createCharacter("Alice", "A", "P", "S", "Hi", "");
+        backend.createCharacter("Bob", "B", "P", "S", "Hey", "");
+        const auto chars = backend.characters();
+        const QString aliceId = chars.at(0).toMap().value("id").toString();
+        const QString bobId = chars.at(1).toMap().value("id").toString();
+        backend.createGroup("Tavern", {aliceId, bobId}, "round_robin");
+        QCOMPARE(backend.activeGroupMembers().size(), 2);
+        backend.toggleGroupMemberMute(aliceId);
+        QVERIFY(backend.activeGroupMembers().at(0).toMap().value("muted").toBool());
+    }
+
+    void chatSessionFoldedBlocksRoundTrip() {
+        QTemporaryDir dir;
+        Storage storage(dir.path());
+        ChatSession s;
+        s.id = "c1";
+        s.characterId = "hero";
+        s.title = "Test";
+        s.foldedBlocks.append({0, 6, "They arrived at the tavern and met the innkeeper."});
+        QCOMPARE(s.foldedUpTo(), 6);
+        QVERIFY(storage.saveChat(s));
+
+        const ChatSession loaded = storage.loadChat("hero", "c1");
+        QCOMPARE(loaded.foldedBlocks.size(), 1);
+        QCOMPARE(loaded.foldedUpTo(), 6);
+        QCOMPARE(loaded.foldedBlocks.first().summary, QString("They arrived at the tavern and met the innkeeper."));
+    }
+
+    void deletedCharacterGoesToTrash() {
+        QTemporaryDir dir;
+        Storage storage(dir.path());
+        Character c;
+        c.id = "doomed";
+        c.name = "Doomed";
+        QVERIFY(storage.saveCharacter(c));
+        QVERIFY(storage.deleteCharacter("doomed"));
+
+        QVERIFY(!QFileInfo::exists(dir.path() + "/characters/doomed.json"));
+        const QDir trash(dir.path() + "/trash");
+        const auto entries = trash.entryInfoList({"doomed.json.*"}, QDir::Files);
+        QCOMPARE(entries.size(), 1);
+        const QJsonObject restored = Storage::readJsonObject(entries.first().absoluteFilePath());
+        QCOMPARE(restored.value("name").toString(), QString("Doomed"));
+
+        // A second deletion gets a unique trashed name instead of colliding.
+        QVERIFY(storage.saveCharacter(c));
+        QVERIFY(storage.deleteCharacter("doomed"));
+        QCOMPARE(trash.entryInfoList({"doomed.json.*"}, QDir::Files).size(), 2);
+
+        // Absent files report failure and add nothing to the trash.
+        QVERIFY(!storage.deleteCharacter("doomed"));
+        QCOMPARE(trash.entryInfoList({"doomed.json.*"}, QDir::Files).size(), 2);
+    }
+
 private:
     static void write(const QString &path, const QByteArray &contents) {
         QFile file(path);

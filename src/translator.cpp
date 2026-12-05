@@ -25,10 +25,10 @@ Translator::Translator(const QString &languageFile, const QString &catalogDirect
 QString Translator::readLanguage(const QString &path) {
     QFile file(path);
     if (!file.open(QIODevice::ReadOnly))
-        return "en";
+        return "pt-BR";
     const QString code = QString::fromUtf8(file.readLine()).trimmed();
     static const QRegularExpression valid("^[a-z]{2,3}(-[A-Za-z]{2})?$");
-    return valid.match(code).hasMatch() ? code : "en";
+    return valid.match(code).hasMatch() ? code : "pt-BR";
 }
 
 QString Translator::pluralCategory(const QString &language, long long count) {

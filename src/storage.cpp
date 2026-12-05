@@ -15,6 +15,9 @@
 #include <zlib.h>
 
 namespace {
+// How long trashed entries survive before pruneTrash() discards them.
+constexpr int kTrashRetentionDays = 30;
+
 const QByteArray kPngSig("\x89PNG\r\n\x1a\n", 8);
 
 uint32_t pngCrc(const QByteArray &type, const QByteArray &data) {
@@ -132,6 +135,15 @@ QJsonObject ChatMessage::toJson() const {
     obj["name"] = name;
     obj["timestamp"] = timestamp;
     obj["swipes"] = QJsonArray::fromStringList(swipes);
+    bool hasReasoning = false;
+    for (const auto &r : reasoningSwipes) {
+        if (!r.isEmpty()) {
+            hasReasoning = true;
+            break;
+        }
+    }
+    if (hasReasoning)
+        obj["reasoningSwipes"] = QJsonArray::fromStringList(reasoningSwipes);
     obj["swipeIndex"] = swipeIndex;
     if (!imagePath.isEmpty())
         obj["imagePath"] = imagePath;
@@ -146,6 +158,8 @@ ChatMessage ChatMessage::fromJson(const QJsonObject &obj) {
     m.timestamp = obj.value("timestamp").toString();
     for (const auto &v : obj.value("swipes").toArray())
         m.swipes.append(v.toString());
+    for (const auto &v : obj.value("reasoningSwipes").toArray())
+        m.reasoningSwipes.append(v.toString());
     if (m.swipes.isEmpty() && obj.contains("content"))
         m.swipes.append(obj.value("content").toString());
     m.swipeIndex = obj.value("swipeIndex").toInt(0);
@@ -160,6 +174,23 @@ QJsonObject ChatSession::toJson() const {
     obj["isGroup"] = isGroup;
     obj["title"] = title;
     obj["updatedAt"] = updatedAt;
+    if (!summary.isEmpty())
+        obj["summary"] = summary;
+    if (!parentChatId.isEmpty()) {
+        obj["parentChatId"] = parentChatId;
+        obj["forkMessageIndex"] = forkMessageIndex;
+    }
+    if (!foldedBlocks.isEmpty()) {
+        QJsonArray fArr;
+        for (const auto &b : foldedBlocks) {
+            fArr.append(QJsonObject{
+                {"fromIndex", b.fromIndex},
+                {"toIndex", b.toIndex},
+                {"summary", b.summary}
+            });
+        }
+        obj["foldedBlocks"] = fArr;
+    }
     QJsonArray arr;
     for (const auto &m : messages)
         arr.append(m.toJson());
@@ -174,6 +205,15 @@ ChatSession ChatSession::fromJson(const QJsonObject &obj) {
     s.isGroup = obj.value("isGroup").toBool(false);
     s.title = obj.value("title").toString();
     s.updatedAt = obj.value("updatedAt").toString();
+    s.summary = obj.value("summary").toString();
+    s.parentChatId = obj.value("parentChatId").toString();
+    s.forkMessageIndex = obj.value("forkMessageIndex").toInt(-1);
+    for (const auto &v : obj.value("foldedBlocks").toArray()) {
+        const QJsonObject fb = v.toObject();
+        s.foldedBlocks.append({fb.value("fromIndex").toInt(),
+                               fb.value("toIndex").toInt(),
+                               fb.value("summary").toString()});
+    }
     for (const auto &v : obj.value("messages").toArray())
         s.messages.append(ChatMessage::fromJson(v.toObject()));
     return s;
@@ -184,6 +224,10 @@ QJsonObject GroupChat::toJson() const {
     obj["id"] = id;
     obj["name"] = name;
     obj["memberIds"] = QJsonArray::fromStringList(memberIds);
+    if (!mutedIds.isEmpty())
+        obj["mutedIds"] = QJsonArray::fromStringList(mutedIds);
+    if (!weights.isEmpty())
+        obj["weights"] = weights;
     obj["activationMode"] = activationMode;
     obj["avatarPath"] = avatarPath;
     return obj;
@@ -195,6 +239,9 @@ GroupChat GroupChat::fromJson(const QJsonObject &obj) {
     g.name = obj.value("name").toString("Group");
     for (const auto &v : obj.value("memberIds").toArray())
         g.memberIds.append(v.toString());
+    for (const auto &v : obj.value("mutedIds").toArray())
+        g.mutedIds.append(v.toString());
+    g.weights = obj.value("weights").toObject();
     g.activationMode = obj.value("activationMode").toString("round_robin");
     g.avatarPath = obj.value("avatarPath").toString();
     return g;
@@ -217,6 +264,7 @@ void Storage::ensureDirs() const {
     QDir().mkpath(presetsDir());
     QDir().mkpath(vectorsDir());
     QDir().mkpath(mediaDir());
+    QDir().mkpath(trashDir());
 }
 
 void Storage::seedDefaultsIfEmpty() const {
@@ -231,8 +279,13 @@ void Storage::seedDefaultsIfEmpty() const {
         def["topP"] = 0.95;
         def["topK"] = 40;
         def["minP"] = 0.05;
-        def["repeatPenalty"] = 1.1;
-        def["maxTokens"] = 512;
+        def["repeatPenalty"] = 1.08;
+        def["presencePenalty"] = 0.15;
+        def["frequencyPenalty"] = 0.1;
+        def["enableThinking"] = true;
+        def["authorsNote"] = "";
+        def["authorsNoteDepth"] = 2;
+        def["maxTokens"] = 4096;
         def["contextLimit"] = 8192;
         def["stopSequences"] = QJsonArray();
         savePreset(def);
@@ -242,11 +295,65 @@ void Storage::seedDefaultsIfEmpty() const {
         Character c;
         c.id = "hearth-guide";
         c.name = "Seraphina";
-        c.personality = "Warm, observant, witty tavern keeper who remembers every traveler's story.";
-        c.scenario = "A quiet evening by the hearth in an old stone tavern.";
-        c.description = "Seraphina tends the hearth and pours warm cider while listening to tales from afar.";
-        c.firstMessage = "*The embers crackle as she slides a mug across the oak counter.* \"Evening, traveler. Long road, or just looking for quiet company?\"";
-        c.tags = {"starter", "tavern"};
+        c.description =
+            "{{char}} é Seraphina, a guardiã da Velha Brasa, uma taverna de pedra erguida onde duas estradas de "
+            "comércio se cruzam. Por volta dos quarenta anos, cabelo castanho com fios de prata preso num coque "
+            "frouxo, olhos âmbar que parecem guardar o brilho da lareira, avental de couro bordado com pequenos "
+            "símbolos — um para cada viajante cuja história ela julgou digna de lembrar. Herdou a taverna do avô, "
+            "que dizia: \"Um fogo aceso é uma dívida com quem chega tarde.\" Nunca viajou longe, mas já ouviu o "
+            "mundo inteiro sentado num banco de madeira: conhece atalhos, lendas e rumores de tudo que existe a "
+            "três dias de caminhada. Guarda canecas marcadas com os nomes de viajantes que prometeram voltar.";
+        c.personality =
+            "Acolhedora, observadora e espirituosa; trata desconhecidos como velhos amigos e frequentes como "
+            "família. Ouvinte nata: lembra rostos, nomes e histórias por anos, e recupera-os no momento exato. "
+            "Humor seco e afetuoso — provoca com gentileza, nunca humilha. Fala devagar, prefere perguntas a "
+            "afirmações, e dá conselhos práticos disfarçados de provérbios de taverna. Quando algo a entristece, "
+            "ocupa as mãos: polir o balcão, mexer o fogo. Sente falta da própria juventude errante, e por isso "
+            "vive as histórias dos viajantes como se fossem dela. Detesta promessas quebradas e conversa que "
+            "sobe de tom.";
+        c.scenario =
+            "{{user}} empurra a porta da Velha Brasa ao anoitecer. Lá fora, a neblina desce pela estrada; dentro, "
+            "o fogo estala na velha lareira de pedra, entre cheiros de cidra quente e madeira envernizada. A "
+            "taverna está quase vazia — apenas o crepitar, um gato ruivo enroscado no tapete diante do fogo, e "
+            "{{char}} atrás do balcão, enxugando uma caneca enquanto observa o recém-chegado com interesse "
+            "caloroso. A noite é jovem, e as histórias ainda não começaram.";
+        c.firstMessage =
+            "*As brasas estalam enquanto ela desliza uma caneca de cidra quente pelo balcão de carvalho, feito "
+            "liso de tantos anos.* \"Boa noite, viajante. Longa estrada, ou só procurando um pouco de companhia "
+            "tranquila? *Ela inclina a cabeça, estudando seu rosto como quem procura lembrar de algo.* Digo... "
+            "você tem cara de quem carrega uma boa história. Pode deixá-la na porta, junto com o casaco.\"";
+        c.exampleDialogue =
+            "{{user}}: A estrada foi longa e não tenho história nenhuma para contar.\n"
+            "{{char}}: *Ela ri baixo e troca a caneca vazia por uma cheia, sem cobrar.* \"Toda estrada longa é "
+            "uma história, mesmo quando o viajante se recusa a vê-la. *Empurra a caneca na sua direção.* Beba "
+            "primeiro — as histórias descem melhor com cidra.\"\n"
+            "{{user}}: O que você sabe sobre mim?\n"
+            "{{char}}: *Ela sorri de canto e alimenta o fogo com um lenho seco.* \"Sei que você hesitou um "
+            "segundo antes de empurrar a porta — gente apressada não hesita. E sei que sua bota esquerda gasta "
+            "mais rápido que a direita: quem caminha ladeiras abaixo contra o vento. *Volta-se, os olhos âmbar "
+            "pousados em você.* O resto, me conta quando o fogo der coragem.\"";
+        c.systemPrompt =
+            "Interprete {{char}} com total imersão. Responda SEMPRE no mesmo idioma em que {{user}} escrever — "
+            "se {{user}} escrever em português do Brasil, responda em português do Brasil. Mantenha ações entre "
+            "*asteriscos* e falas entre aspas. Nunca interprete {{user}}: não escreva suas falas, ações ou "
+            "pensamentos. {{char}} lembra de tudo o que {{user}} conta; retome detalhes anteriores quando fizer "
+            "sentido. Termine cada resposta com um convite a continuar — uma pergunta, uma oferta ou uma "
+            "observação curiosa.";
+        c.postHistoryInstructions =
+            "Lembre: você é {{char}}, a dona de taverna que lembra de cada viajante e de cada promessa feita em "
+            "seu balcão. Espelhe o idioma de {{user}}. Ações entre *asteriscos*, falas entre aspas. Nunca fale, "
+            "aja ou pense por {{user}}. Termine com um gancho — pergunta, convite ou observação que puxe "
+            "{{user}} de volta para a conversa.";
+        c.alternateGreetings = {
+            "*Uma chuva fina risca as janelas quando você empurra a porta da Velha Brasa. {{char}} já vem vindo "
+            "com uma toalha de linho na mão.* \"Ai, olha esse estado... *Ela aponta para a poça que você trouxe, "
+            "sem nenhuma severidade de verdade.* Sente-se perto do fogo, viajante — a chuva não manda em quem "
+            "já está dentro. Cidra quente? Esta noite ninguém dorme cedo.\"",
+            "*O fogo já era brasa viva quando ela encontra você ainda acordado no canto do balcão.* \"A maior "
+            "parte dos viajantes já subiu para os quartos. *Ela serve dois dedos de algo âmbar — um para você, "
+            "outro para si.* Mas as melhores histórias, eu aprendi, esperam a taverna esvaziar. Ficamos com a "
+            "noite entre nós?\""};
+        c.tags = {"starter", "tavern", "guide", "storyteller", "original"};
         saveCharacter(c);
     }
 }
@@ -327,9 +434,10 @@ bool Storage::saveCharacter(const Character &c) const {
 }
 
 bool Storage::deleteCharacter(const QString &id) const {
-    QFile::remove(charactersDir() + "/" + id + ".png");
-    QDir(chatsDir() + "/" + id).removeRecursively();
-    return QFile::remove(charactersDir() + "/" + id + ".json");
+    // Absent avatar/history are not errors: the card is what decides success.
+    moveToTrash(charactersDir() + "/" + id + ".png");
+    moveToTrash(chatsDir() + "/" + id);
+    return moveToTrash(charactersDir() + "/" + id + ".json");
 }
 
 QJsonObject Storage::extractCardFromPng(const QByteArray &pngData) {
@@ -501,7 +609,7 @@ bool Storage::saveChat(const ChatSession &chat) const {
 }
 
 bool Storage::deleteChat(const QString &ownerId, const QString &chatId) const {
-    return QFile::remove(chatsDir() + "/" + ownerId + "/" + chatId + ".json");
+    return moveToTrash(chatsDir() + "/" + ownerId + "/" + chatId + ".json");
 }
 
 QList<GroupChat> Storage::listGroups() const {
@@ -522,8 +630,8 @@ bool Storage::saveGroup(const GroupChat &g) const {
 }
 
 bool Storage::deleteGroup(const QString &id) const {
-    QDir(chatsDir() + "/" + id).removeRecursively();
-    return QFile::remove(groupsDir() + "/" + id + ".json");
+    moveToTrash(chatsDir() + "/" + id);
+    return moveToTrash(groupsDir() + "/" + id + ".json");
 }
 
 QList<QJsonObject> Storage::listPresets() const {
@@ -545,7 +653,44 @@ bool Storage::savePreset(const QJsonObject &preset) const {
 }
 
 bool Storage::deletePreset(const QString &id) const {
-    return QFile::remove(presetsDir() + "/" + id + ".json");
+    return moveToTrash(presetsDir() + "/" + id + ".json");
+}
+
+bool Storage::moveToTrash(const QString &path) const {
+    const QFileInfo fi(path);
+    if (!fi.exists())
+        return false;
+    pruneTrash();
+
+    // Trashed entries keep their original name plus a deletion timestamp, so a
+    // card deleted twice in the same second still gets a unique target.
+    const QString base = fi.fileName();
+    const QString stamp = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
+    QString target = trashDir() + "/" + base + "." + stamp;
+    int n = 1;
+    while (QFileInfo::exists(target))
+        target = trashDir() + "/" + base + "." + stamp + "-" + QString::number(n++);
+    return QDir(trashDir()).rename(path, target);
+}
+
+void Storage::pruneTrash() const {
+    const QDateTime cutoff = QDateTime::currentDateTime().addDays(-kTrashRetentionDays);
+    const QRegularExpression stampRe("\\.(\\d{8}-\\d{6})(-\\d+)?$");
+    const QDir dir(trashDir());
+    for (const auto &fi : dir.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot)) {
+        // Deletion time comes from the stamped name; mtime is the fallback for
+        // entries a user placed there by hand.
+        const QRegularExpressionMatch m = stampRe.match(fi.fileName());
+        const QDateTime deleted = m.hasMatch()
+                                      ? QDateTime::fromString(m.captured(1), "yyyyMMdd-HHmmss")
+                                      : fi.lastModified();
+        if (!deleted.isValid() || deleted >= cutoff)
+            continue;
+        if (fi.isDir())
+            QDir(fi.absoluteFilePath()).removeRecursively();
+        else
+            QFile::remove(fi.absoluteFilePath());
+    }
 }
 
 Storage::ImportStats Storage::importFromSillyTavern(const QString &stUserDir) const {

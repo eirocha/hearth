@@ -3,11 +3,13 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QProcess>
 #include <QRegularExpression>
 #include <algorithm>
 #include <cmath>
@@ -133,23 +135,93 @@ void RagEngine::indexText(const QString &ownerId,
     }
 }
 
-QStringList RagEngine::queryLocal(const QString &ownerId, const QString &queryText, int topK) const {
-    const QList<MemoryChunk> chunks = loadChunks(ownerId);
-    if (chunks.isEmpty() || queryText.trimmed().isEmpty())
+QStringList RagEngine::chunkText(const QString &text, int chunkSize, int overlap) {
+    const QString cleaned = text.trimmed();
+    if (cleaned.isEmpty())
         return {};
+    if (cleaned.size() <= chunkSize)
+        return {cleaned};
 
-    const QVector<float> qLocal = localHashEmbedding(queryText);
+    QStringList out;
+    int pos = 0;
+    const int stepOverlap = qBound(0, overlap, chunkSize / 2);
+    while (pos < cleaned.size()) {
+        int end = qMin(pos + chunkSize, cleaned.size());
+        if (end < cleaned.size()) {
+            const int ws = cleaned.lastIndexOf(QRegularExpression("\\s"), end);
+            if (ws > pos + chunkSize / 2)
+                end = ws;
+        }
+        const QString slice = cleaned.mid(pos, end - pos).trimmed();
+        if (slice.size() >= 12)
+            out.append(slice);
+        if (end >= cleaned.size())
+            break;
+        pos = qMax(pos + 1, end - stepOverlap);
+    }
+    return out;
+}
+
+int RagEngine::indexDocument(const QString &ownerId,
+                             const QString &filePath,
+                             const QString &provider,
+                             const QString &baseUrl,
+                             const QString &apiKey,
+                             const QString &embeddingModel) {
+    if (ownerId.isEmpty() || filePath.isEmpty())
+        return 0;
+
+    QString content;
+    const QFileInfo fi(filePath);
+    if (fi.suffix().compare("pdf", Qt::CaseInsensitive) == 0) {
+        QProcess proc;
+        proc.start("pdftotext", {filePath, "-"});
+        if (proc.waitForFinished(15000) && proc.exitCode() == 0)
+            content = QString::fromUtf8(proc.readAllStandardOutput());
+    } else {
+        QFile f(filePath);
+        if (f.open(QIODevice::ReadOnly))
+            content = QString::fromUtf8(f.readAll());
+    }
+
+    const QStringList chunks = chunkText(content);
+    const QString source = "doc:" + fi.fileName();
+    for (int i = 0; i < chunks.size(); ++i) {
+        indexText(ownerId,
+                  QString("%1:%2").arg(source).arg(i),
+                  chunks.at(i),
+                  source,
+                  provider,
+                  baseUrl,
+                  apiKey,
+                  embeddingModel);
+    }
+    return chunks.size();
+}
+
+namespace {
+QStringList rankChunks(const QList<MemoryChunk> &chunks,
+                       const QVector<float> &qVec,
+                       int topK,
+                       const QString &excludeSource,
+                       bool allowLocalReembed) {
     struct Scored {
         QString text;
         float score;
     };
     QList<Scored> scored;
     for (const auto &c : chunks) {
-        // If stored embedding is local 256-dim, compare directly; otherwise re-embed locally for fast sync query.
-        const QVector<float> &cVec = (c.embedding.size() == qLocal.size())
-                                         ? c.embedding
-                                         : localHashEmbedding(c.text);
-        const float sim = cosineSimilarity(qLocal, cVec);
+        if (!excludeSource.isEmpty() && c.source == excludeSource)
+            continue;
+        QVector<float> fallbackVec;
+        const QVector<float> *cVec = &c.embedding;
+        if (c.embedding.size() != qVec.size()) {
+            if (!allowLocalReembed)
+                continue;
+            fallbackVec = RagEngine::localHashEmbedding(c.text, qVec.size());
+            cVec = &fallbackVec;
+        }
+        const float sim = RagEngine::cosineSimilarity(qVec, *cVec);
         if (sim > 0.12f)
             scored.append({c.text, sim});
     }
@@ -162,6 +234,44 @@ QStringList RagEngine::queryLocal(const QString &ownerId, const QString &queryTe
         out.append(scored.at(i).text);
     return out;
 }
+} // namespace
+
+QStringList RagEngine::queryLocal(const QString &ownerId,
+                                  const QString &queryText,
+                                  int topK,
+                                  const QString &excludeSource) const {
+    const QList<MemoryChunk> chunks = loadChunks(ownerId);
+    if (chunks.isEmpty() || queryText.trimmed().isEmpty())
+        return {};
+    return rankChunks(chunks, localHashEmbedding(queryText), topK, excludeSource, true);
+}
+
+void RagEngine::query(const QString &ownerId,
+                      const QString &queryText,
+                      int topK,
+                      const QString &excludeSource,
+                      const QString &provider,
+                      const QString &baseUrl,
+                      const QString &apiKey,
+                      const QString &embeddingModel,
+                      std::function<void(QStringList)> cb) {
+    if (embeddingModel.trimmed().isEmpty() || baseUrl.trimmed().isEmpty() || queryText.trimmed().isEmpty()) {
+        cb(queryLocal(ownerId, queryText, topK, excludeSource));
+        return;
+    }
+    fetchRemoteEmbedding(provider, baseUrl, apiKey, embeddingModel, queryText,
+                         [this, ownerId, queryText, topK, excludeSource, cb](QVector<float> remote) {
+                             if (remote.isEmpty()) {
+                                 cb(queryLocal(ownerId, queryText, topK, excludeSource));
+                                 return;
+                             }
+                             const QList<MemoryChunk> chunks = loadChunks(ownerId);
+                             QStringList hits = rankChunks(chunks, remote, topK, excludeSource, false);
+                             if (hits.isEmpty())
+                                 hits = queryLocal(ownerId, queryText, topK, excludeSource);
+                             cb(hits);
+                         });
+}
 
 int RagEngine::chunkCount(const QString &ownerId) const {
     return loadChunks(ownerId).size();
@@ -169,6 +279,44 @@ int RagEngine::chunkCount(const QString &ownerId) const {
 
 void RagEngine::purgeOwner(const QString &ownerId) const {
     QFile::remove(m_dir + "/" + ownerId + ".json");
+}
+
+void RagEngine::removeChunk(const QString &ownerId, const QString &chunkId) {
+    if (ownerId.isEmpty() || chunkId.isEmpty())
+        return;
+    QList<MemoryChunk> chunks = loadChunks(ownerId);
+    const int before = chunks.size();
+    chunks.erase(std::remove_if(chunks.begin(), chunks.end(),
+                                [&](const MemoryChunk &c) { return c.id == chunkId; }),
+                 chunks.end());
+    if (chunks.size() != before)
+        saveChunks(ownerId, chunks);
+}
+
+void RagEngine::removeBySource(const QString &ownerId, const QString &source) {
+    if (ownerId.isEmpty() || source.isEmpty())
+        return;
+    QList<MemoryChunk> chunks = loadChunks(ownerId);
+    const int before = chunks.size();
+    chunks.erase(std::remove_if(chunks.begin(), chunks.end(),
+                                [&](const MemoryChunk &c) { return c.source == source; }),
+                 chunks.end());
+    if (chunks.size() != before)
+        saveChunks(ownerId, chunks);
+}
+
+int RagEngine::reindexOwner(const QString &ownerId,
+                            const QString &provider,
+                            const QString &baseUrl,
+                            const QString &apiKey,
+                            const QString &embeddingModel) {
+    if (ownerId.isEmpty())
+        return 0;
+    const QList<MemoryChunk> chunks = loadChunks(ownerId);
+    for (const auto &c : chunks) {
+        indexText(ownerId, c.id, c.text, c.source, provider, baseUrl, apiKey, embeddingModel);
+    }
+    return chunks.size();
 }
 
 void RagEngine::fetchRemoteEmbedding(const QString &provider,
