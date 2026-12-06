@@ -9,7 +9,7 @@
 [![Qt Quick](https://img.shields.io/badge/UI-Qt%20Quick-41CD52.svg)](https://www.qt.io/)
 [![Omarchy](https://img.shields.io/badge/Desktop-Omarchy%20Linux-7C3AED.svg)](https://omarchy.org/)
 
-Native Omarchy LLM character & roleplay studio built with C++17 and Qt Quick.
+Native Omarchy local LLM persona & interactive storytelling studio built with C++17 and Qt Quick.
 
 ## Features
 
