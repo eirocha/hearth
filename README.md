@@ -22,6 +22,16 @@ Native Omarchy LLM character & roleplay studio built with C++17 and Qt Quick.
 - **Voice & Image Generation**: TTS (`espeak-ng`, `spd-say`, or OpenAI `/v1/audio/speech`), STT (`ffmpeg` + `whisper-cli` or OpenAI), and `/imagine` scene generation via OVMS, ComfyUI, or OpenAI.
 - **Omarchy Integration**: Follows `colors.toml` accent/surfaces, Hyprland window rounding, and `~/.config/omarchy/language` live.
 
+## Architecture
+
+```mermaid
+flowchart LR
+    UI["Qt Quick / QML UI\n+ Headless CLI"] --> Core["C++17 Core\nCards v2/v3 · Lorebooks · Branching"]
+    Core --> RAG["Local Vector Memory\n(RAG + Embeddings)"]
+    Core --> Backends["Streaming LLM Backends\nOllama · llama.cpp · OpenAI-compatible · Claude · Gemini"]
+    Core --> Media["Voice & Image\nTTS · Whisper STT · ComfyUI / OVMS"]
+```
+
 ## Keyboard Shortcuts
 
 | Shortcut | Action |
