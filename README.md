@@ -1,5 +1,14 @@
 # Hearth
 
+<p align="left">
+  <img src="pkgbuild/hearth.svg" alt="Hearth icon" width="48" />
+</p>
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C.svg)](https://isocpp.org/)
+[![Qt Quick](https://img.shields.io/badge/UI-Qt%20Quick-41CD52.svg)](https://www.qt.io/)
+[![Omarchy](https://img.shields.io/badge/Desktop-Omarchy%20Linux-7C3AED.svg)](https://omarchy.org/)
+
 Native Omarchy LLM character & roleplay studio built with C++17 and Qt Quick.
 
 ## Features
@@ -47,3 +56,7 @@ hearth export hearth-guide ~/Desktop/seraphina.png
 hearth chat --character Seraphina --message "Hello!" --json
 hearth skill install
 ```
+
+## License
+
+MIT — see [LICENSE](LICENSE).
